@@ -21,7 +21,6 @@ def data():
 def data_missing():
     """Return a fixture of your data with missing values here."""
     missing = SearchArray.index(["", "foo bar baz"])
-    df = pd.DataFrame({"A": missing})
     return missing
 
 

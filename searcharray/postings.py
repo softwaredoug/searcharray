@@ -124,7 +124,7 @@ class SearchArray(ExtensionArray):
 
     def __init__(self, index: SearchIndex):
         # Check dtype, raise TypeError
-        self.index = index
+        self.search_index = index
 
     @classmethod
     def index(cls, array: Iterable,
@@ -163,7 +163,7 @@ class SearchArray(ExtensionArray):
         return cls(index)
 
     def warm(self):
-        self.index.posns.warm()
+        self.search_index.posns.warm()
 
     @classmethod
     def _from_sequence(cls, scalars, dtype=None, copy=False):
@@ -179,7 +179,8 @@ class SearchArray(ExtensionArray):
         # Other objects
         elif isinstance(scalars, np.ndarray) and scalars.dtype != object:
             return scalars
-        return cls(scalars)
+        index = SearchIndex.index(scalars)
+        return cls(index)
 
     def memory_usage(self, deep=False):
         """Return memory usage of this array in bytes."""
@@ -187,37 +188,37 @@ class SearchArray(ExtensionArray):
 
     @property
     def nbytes(self):
-        return self.index.term_mat.nbytes + self.index.posns.nbytes + self.index.doc_lens.nbytes + self.index.term_dict.nbytes
+        return self.search_index.term_mat.nbytes + self.search_index.posns.nbytes + self.search_index.doc_lens.nbytes + self.search_index.term_dict.nbytes
 
     def __getitem__(self, key):
         key = pd.api.indexers.check_array_indexer(self, key)
         # Want to take rows of term freqs
         if isinstance(key, numbers.Integral):
             try:
-                rows = self.index.term_mat[key]
-                doc_len = self.index.doc_lens[key]
+                rows = self.search_index.term_mat[key]
+                doc_len = self.search_index.doc_lens[key]
                 doc_id = key
                 if doc_id < 0:
                     doc_id += len(self)
                 return _row_to_postings_row(doc_id, rows[0], doc_len,
-                                            self.index.term_dict, self.index.posns)
+                                            self.search_index.term_dict, self.search_index.posns)
             except IndexError:
                 raise IndexError("index out of bounds")
         else:
             # Construct a sliced view of this array
-            sliced_tfs = self.index.term_mat.slice(key)
-            if not self.index.avoid_copies:
-                sliced_posns = self.index.posns.slice(sliced_tfs.rows) if not self.index.avoid_copies else self.index.posns
+            sliced_tfs = self.search_index.term_mat.slice(key)
+            if not self.search_index.avoid_copies:
+                sliced_posns = self.search_index.posns.slice(sliced_tfs.rows) if not self.search_index.avoid_copies else self.search_index.posns
             else:
-                sliced_posns = self.index.posns.filter(sliced_tfs.rows)
+                sliced_posns = self.search_index.posns.filter(sliced_tfs.rows)
 
             index = SearchIndex([], tokenizer=self.tokenizer)
             index.term_mat = sliced_tfs
-            index.doc_lens = self.index.doc_lens[key]
+            index.doc_lens = self.search_index.doc_lens[key]
             index.posns = sliced_posns
-            index.term_dict = self.index.term_dict
-            index.avg_doc_length = self.index.avg_doc_length
-            index.corpus_size = self.index.corpus_size
+            index.term_dict = self.search_index.term_dict
+            index.avg_doc_length = self.search_index.avg_doc_length
+            index.corpus_size = self.search_index.corpus_size
             return SearchArray(index)
 
     def __setitem__(self, key, value):
@@ -258,11 +259,11 @@ class SearchArray(ExtensionArray):
                 is_encoded = value[0].encoded if len(value) > 0 else False
                 posns = [x.raw_positions(self.term_dict) for x in value]
             np.nan_to_num(term_mat, copy=False, nan=0)
-            self.index.term_mat[key] = term_mat
-            self.index.doc_lens[key] = doc_lens
+            self.search_index.term_mat[key] = term_mat
+            self.search_index.doc_lens[key] = doc_lens
 
             if posns is not None:
-                self.index.posns.insert(key, posns, is_encoded)
+                self.search_index.posns.insert(key, posns, is_encoded)
 
             # Assume we have a positions for each term, doc pair. We can just update it.
             # Otherwise we would have added new terms
@@ -283,7 +284,7 @@ class SearchArray(ExtensionArray):
             for term in row.terms():
                 self.term_dict.add_term(term[0])
 
-        self.index.term_mat.resize((self.index.term_mat.shape[0], len(self.term_dict)))
+        self.search_index.term_mat.resize((self.search_index.term_mat.shape[0], len(self.term_dict)))
         # Ensure posns_lookup has at least max self.posns
         self[key] = value
 
@@ -299,7 +300,7 @@ class SearchArray(ExtensionArray):
         return pd.Series(counts)
 
     def __len__(self):
-        len_rval = len(self.index.term_mat.rows)
+        len_rval = len(self.search_index.term_mat.rows)
         return len_rval
 
     def __ne__(self, other):
@@ -324,7 +325,7 @@ class SearchArray(ExtensionArray):
                 # Compatible term dicts, and same term freqs
                 # (not looking at positions, maybe we should?)
                 if self.term_dict.compatible(other.term_dict):
-                    return (self.index.term_mat == other.index.term_mat) & (self.index.doc_lens == other.index.doc_lens)
+                    return (self.search_index.term_mat == other.index.term_mat) & (self.search_index.doc_lens == other.index.doc_lens)
                 else:
                     return np.zeros(len(self), dtype=bool)
             # return np.array(self[:]) == np.array(other[:])
@@ -352,7 +353,7 @@ class SearchArray(ExtensionArray):
 
     def isna(self):
         # Every row with all 0s
-        empties = self.index.doc_lens == 0
+        empties = self.search_index.doc_lens == 0
         return empties
 
     def unique(self):
@@ -371,9 +372,11 @@ class SearchArray(ExtensionArray):
 
     def take(self, indices, allow_fill=False, fill_value=None):
         # Want to take rows of term freqs
-        row_indices = np.arange(len(self.term_mat.rows))
+        row_indices = np.arange(len(self.search_index.term_mat.rows))
         # Take within the row indices themselves
         result_indices = take(row_indices, indices, allow_fill=allow_fill, fill_value=-1)
+
+        print(f"Taking indices {indices} from SearchArray of length {len(self)}. Result indices: {result_indices}")
 
         if allow_fill and -1 in result_indices:
             if fill_value is None or pd.isna(fill_value):
@@ -393,7 +396,7 @@ class SearchArray(ExtensionArray):
             return taken
 
     def copy(self):
-        return SearchArray(self.index.copy())
+        return SearchArray(self.search_index.copy())
 
     @classmethod
     def _concat_same_type(cls, to_concat):
@@ -421,14 +424,14 @@ class SearchArray(ExtensionArray):
 
     def memory_report(self, N=1000):
         """Return a string with memory usage information."""
-        term_mat_bytes = self.index.term_mat.nbytes
-        posns_bytes = self.index.posns.nbytes
+        term_mat_bytes = self.search_index.term_mat.nbytes
+        posns_bytes = self.search_index.posns.nbytes
         term_dict_bytes = self.term_dict.nbytes
         num_terms = len(self.term_dict)
         top_10_terms_size = []
 
         for i in range(N):
-            term_len = len(self.index.posns.encoded_term_posns[i])
+            term_len = len(self.search_index.posns.encoded_term_posns[i])
             term = self.term_dict.get_term(i)
             term_bytes = term_len * 8
             top_10_terms_size.append((term, term_bytes))
@@ -460,13 +463,13 @@ class SearchArray(ExtensionArray):
                   slop: int = 0,
                   min_posn: Optional[int] = None,
                   max_posn: Optional[int] = None) -> np.ndarray:
-        return self.index.termfreqs(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
+        return self.search_index.termfreqs(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
 
     def docfreq(self, token: str) -> int:
-        return self.index.docfreq(token)
+        return self.search_index.docfreq(token)
 
     def doclengths(self) -> np.ndarray:
-        return self.index.doclengths()
+        return self.search_index.doclengths()
 
     def score(self, token: Union[str, List[str]],
               similarity: Similarity = default_bm25,
@@ -482,19 +485,19 @@ class SearchArray(ExtensionArray):
         min_posn : int - minimum position of the term in the document, in multiples of 18
         max_posn : int - maximum position of the term in the document, in multiples of 18
         """
-        return self.index.score(token, similarity=similarity, slop=slop,
-                                min_posn=min_posn, max_posn=max_posn)
+        return self.search_index.score(token, similarity=similarity, slop=slop,
+                                       min_posn=min_posn, max_posn=max_posn)
 
     def positions(self, token: str, key=None) -> List[np.ndarray]:
         """Return a list of lists of positions of the given term."""
-        return self.index.positions(token, key=key)
+        return self.search_index.positions(token, key=key)
 
     def _phrase_freq(self, tokens: List[str],
                      slop=0,
                      min_posn: Optional[int] = None,
                      max_posn: Optional[int] = None) -> np.ndarray:
-        return self.index.phrase_freqs(tokens, slop=slop, min_posn=min_posn, max_posn=max_posn)
+        return self.search_index.phrase_freqs(tokens, slop=slop, min_posn=min_posn, max_posn=max_posn)
 
     @property
     def tokenizer(self):
-        return self.index.tokenizer
+        return self.search_index.tokenizer
