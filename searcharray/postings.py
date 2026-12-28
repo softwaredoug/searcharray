@@ -393,7 +393,7 @@ class SearchArray(ExtensionArray):
             return taken
 
     def copy(self):
-        return self.index.copy()
+        return SearchArray(self.index.copy())
 
     @classmethod
     def _concat_same_type(cls, to_concat):
