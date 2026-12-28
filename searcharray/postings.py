@@ -4,7 +4,6 @@ import numbers
 from pandas.api.extensions import ExtensionDtype, ExtensionArray, register_extension_dtype
 from pandas.api.types import is_list_like
 from pandas.api.extensions import take
-import json
 from collections import Counter
 import warnings
 import logging
@@ -14,9 +13,9 @@ from typing import List, Union, Optional, Iterable
 import numpy as np
 from searcharray.phrase.middle_out import PosnBitArray
 from searcharray.similarity import Similarity, default_bm25
-from searcharray.indexing import build_index_from_tokenizer, build_index_from_terms_list
 from searcharray.term_dict import TermMissingError
-from searcharray.roaringish.roaringish_ops import as_dense
+
+from searcharray.index import SearchIndex, Terms
 
 
 logger = logging.getLogger(__name__)
@@ -52,117 +51,6 @@ def bytes_to_human_readable(num_bytes):
         i += 1
 
     return f"{num_bytes:.2f} {suffixes[i]}"
-
-
-class Terms:
-    """An indexed search doc - a single bag of tokenized words and positions."""
-
-    def __init__(self,
-                 postings,
-                 doc_len: int = 0,
-                 posns: Optional[dict] = None,
-                 encoded=False):
-        self.postings = postings
-        self.posns = None
-        self.encoded = encoded
-        self.doc_len = doc_len
-        self.posns = posns
-
-    def _validate_posns(self):
-        # (For testing/assertions) - Confirm every term in positions also in postings
-        if self.posns is None:
-            return
-        for term in self.posns:
-            if term not in self.postings:
-                raise ValueError(f"Term {term} in positions but not in postings. ")
-
-    def termfreq(self, token):
-        return self.postings[token]
-
-    def terms(self):
-        return self.postings.items()
-
-    def positions(self, term=None):
-        if self.posns is None:
-            return {}
-        if term is None:
-            posns = self.posns.items()
-        else:
-            posns = self.posns[term]
-        return posns
-
-    def raw_positions(self, term_dict, term=None):
-        if self.posns is None:
-            return {}
-        if term is None:
-            posns = [(term_dict.get_term_id(term), posns) for term, posns in self.posns.items()]
-        else:
-            posns = [(term_dict.get_term_id(term), self.posns[term])]
-        return posns
-
-    def tf_to_dense(self, term_dict):
-        """Convert to a dense vector of term frequencies."""
-        dense = np.zeros(len(term_dict))
-        for term, freq in self.terms():
-            dense[term_dict.get_term_id(term)] = freq
-        return dense
-
-    def __len__(self):
-        return len(self.postings)
-
-    def __repr__(self):
-        posting_keys = set(self.postings.keys())
-        rval = f"Terms({posting_keys})"
-        return rval
-
-    def __str__(self):
-        return repr(self)
-
-    def __eq__(self, other):
-        # Flip to the other implementation if we're comparing to a SearchArray
-        # to get a boolean array back
-        if isinstance(other, SearchArray):
-            return other == self
-        same_postings = isinstance(other, Terms) and self.postings == other.postings
-        if same_postings and self.doc_len == other.doc_len:
-            return True
-
-    def __lt__(self, other):
-        # return isinstance(other, Terms) and hash(self) < hash(other)
-        keys_both = set(self.postings.keys()).union(set(other.postings.keys()))
-        # Sort lexically
-        keys_both = sorted(keys_both)
-
-        # Iterate as if these are two vectors of the same large dimensional vector sparse
-        for key in keys_both:
-            lhs_val = 0
-            rhs_val = 0
-            try:
-                lhs_val = self.postings[key]
-            except KeyError:
-                pass
-
-            try:
-                rhs_val = other.postings[key]
-            except KeyError:
-                pass
-
-            if lhs_val < rhs_val:
-                return True
-            elif lhs_val > rhs_val:
-                return False
-            else:
-                continue
-        return False
-
-    def __le__(self, other):
-        return self < other or self == other
-
-    def __gt__(self, other):
-        return not (self < other) and self != other
-
-    def __hash__(self):
-        return hash(json.dumps(self.postings, sort_keys=True))
 
 
 class TermsDtype(ExtensionDtype):
@@ -234,17 +122,9 @@ class SearchArray(ExtensionArray):
 
     dtype = TermsDtype()
 
-    def __init__(self, postings, tokenizer=ws_tokenizer, avoid_copies=True):
+    def __init__(self, index: SearchIndex):
         # Check dtype, raise TypeError
-        if not is_list_like(postings):
-            raise TypeError("Expected list-like object, got {}".format(type(postings)))
-
-        self.avoid_copies = avoid_copies
-        self.tokenizer = tokenizer
-        self.term_mat, self.posns, \
-            self.term_dict, self.avg_doc_length, \
-            self.doc_lens = build_index_from_terms_list(postings, Terms)
-        self.corpus_size = len(self.doc_lens)
+        self.index = index
 
     @classmethod
     def index(cls, array: Iterable,
@@ -277,30 +157,13 @@ class SearchArray(ExtensionArray):
             If true, precompute docfreq / term freqs for most common terms
             after indexing
         """
-        if not is_list_like(array):
-            raise TypeError("Expected list-like object, got {}".format(type(array)))
-
-        term_mat, posns, term_dict, avg_doc_length, doc_lens =\
-            build_index_from_tokenizer(array, tokenizer, batch_size=batch_size,
-                                       truncate=truncate,
-                                       data_dir=data_dir,
-                                       cache_gt_than=cache_gt_than,
-                                       workers=workers)
-
-        if autowarm:
-            posns.warm()
-
-        postings = cls([], tokenizer=tokenizer, avoid_copies=avoid_copies)
-        postings.term_mat = term_mat
-        postings.posns = posns
-        postings.term_dict = term_dict
-        postings.avg_doc_length = avg_doc_length
-        postings.doc_lens = doc_lens
-        postings.corpus_size = len(doc_lens)
-        return postings
+        index = SearchIndex.index(array, tokenizer=tokenizer, truncate=truncate,
+                                  batch_size=batch_size, data_dir=data_dir,
+                                  cache_gt_than=cache_gt_than, workers=workers)
+        return cls(index)
 
     def warm(self):
-        self.posns.warm()
+        self.index.posns.warm()
 
     @classmethod
     def _from_sequence(cls, scalars, dtype=None, copy=False):
@@ -324,38 +187,38 @@ class SearchArray(ExtensionArray):
 
     @property
     def nbytes(self):
-        return self.term_mat.nbytes + self.posns.nbytes + self.doc_lens.nbytes + self.term_dict.nbytes
+        return self.index.term_mat.nbytes + self.index.posns.nbytes + self.index.doc_lens.nbytes + self.index.term_dict.nbytes
 
     def __getitem__(self, key):
         key = pd.api.indexers.check_array_indexer(self, key)
         # Want to take rows of term freqs
         if isinstance(key, numbers.Integral):
             try:
-                rows = self.term_mat[key]
-                doc_len = self.doc_lens[key]
+                rows = self.index.term_mat[key]
+                doc_len = self.index.doc_lens[key]
                 doc_id = key
                 if doc_id < 0:
                     doc_id += len(self)
                 return _row_to_postings_row(doc_id, rows[0], doc_len,
-                                            self.term_dict, self.posns)
+                                            self.index.term_dict, self.index.posns)
             except IndexError:
                 raise IndexError("index out of bounds")
         else:
             # Construct a sliced view of this array
-            sliced_tfs = self.term_mat.slice(key)
-            if not self.avoid_copies:
-                sliced_posns = self.posns.slice(sliced_tfs.rows) if not self.avoid_copies else self.posns
+            sliced_tfs = self.index.term_mat.slice(key)
+            if not self.index.avoid_copies:
+                sliced_posns = self.index.posns.slice(sliced_tfs.rows) if not self.index.avoid_copies else self.index.posns
             else:
-                sliced_posns = self.posns.filter(sliced_tfs.rows)
+                sliced_posns = self.index.posns.filter(sliced_tfs.rows)
 
-            arr = SearchArray([], tokenizer=self.tokenizer)
-            arr.term_mat = sliced_tfs
-            arr.doc_lens = self.doc_lens[key]
-            arr.posns = sliced_posns
-            arr.term_dict = self.term_dict
-            arr.avg_doc_length = self.avg_doc_length
-            arr.corpus_size = self.corpus_size
-            return arr
+            index = SearchIndex([], tokenizer=self.tokenizer)
+            index.term_mat = sliced_tfs
+            index.doc_lens = self.index.doc_lens[key]
+            index.posns = sliced_posns
+            index.term_dict = self.index.term_dict
+            index.avg_doc_length = self.index.avg_doc_length
+            index.corpus_size = self.index.corpus_size
+            return SearchArray(index)
 
     def __setitem__(self, key, value):
         """Set an item in the array."""
@@ -395,11 +258,11 @@ class SearchArray(ExtensionArray):
                 is_encoded = value[0].encoded if len(value) > 0 else False
                 posns = [x.raw_positions(self.term_dict) for x in value]
             np.nan_to_num(term_mat, copy=False, nan=0)
-            self.term_mat[key] = term_mat
-            self.doc_lens[key] = doc_lens
+            self.index.term_mat[key] = term_mat
+            self.index.doc_lens[key] = doc_lens
 
             if posns is not None:
-                self.posns.insert(key, posns, is_encoded)
+                self.index.posns.insert(key, posns, is_encoded)
 
             # Assume we have a positions for each term, doc pair. We can just update it.
             # Otherwise we would have added new terms
@@ -420,7 +283,7 @@ class SearchArray(ExtensionArray):
             for term in row.terms():
                 self.term_dict.add_term(term[0])
 
-        self.term_mat.resize((self.term_mat.shape[0], len(self.term_dict)))
+        self.index.term_mat.resize((self.index.term_mat.shape[0], len(self.term_dict)))
         # Ensure posns_lookup has at least max self.posns
         self[key] = value
 
@@ -436,7 +299,7 @@ class SearchArray(ExtensionArray):
         return pd.Series(counts)
 
     def __len__(self):
-        len_rval = len(self.term_mat.rows)
+        len_rval = len(self.index.term_mat.rows)
         return len_rval
 
     def __ne__(self, other):
@@ -461,7 +324,7 @@ class SearchArray(ExtensionArray):
                 # Compatible term dicts, and same term freqs
                 # (not looking at positions, maybe we should?)
                 if self.term_dict.compatible(other.term_dict):
-                    return (self.term_mat == other.term_mat) & (self.doc_lens == other.doc_lens)
+                    return (self.index.term_mat == other.index.term_mat) & (self.index.doc_lens == other.index.doc_lens)
                 else:
                     return np.zeros(len(self), dtype=bool)
             # return np.array(self[:]) == np.array(other[:])
@@ -489,7 +352,7 @@ class SearchArray(ExtensionArray):
 
     def isna(self):
         # Every row with all 0s
-        empties = self.doc_lens == 0
+        empties = self.index.doc_lens == 0
         return empties
 
     def unique(self):
@@ -530,18 +393,7 @@ class SearchArray(ExtensionArray):
             return taken
 
     def copy(self):
-        postings_arr = SearchArray([], tokenizer=self.tokenizer)
-        postings_arr.doc_lens = self.doc_lens.copy()
-        postings_arr.term_mat = self.term_mat.copy()
-        postings_arr.posns = self.posns
-        postings_arr.term_dict = self.term_dict
-        postings_arr.avg_doc_length = self.avg_doc_length
-        postings_arr.corpus_size = self.corpus_size
-
-        if not self.avoid_copies:
-            postings_arr.posns = self.posns.copy()
-            postings_arr.term_dict = self.term_dict.copy()
-        return postings_arr
+        return self.index.copy()
 
     @classmethod
     def _concat_same_type(cls, to_concat):
@@ -569,14 +421,14 @@ class SearchArray(ExtensionArray):
 
     def memory_report(self, N=1000):
         """Return a string with memory usage information."""
-        term_mat_bytes = self.term_mat.nbytes
-        posns_bytes = self.posns.nbytes
+        term_mat_bytes = self.index.term_mat.nbytes
+        posns_bytes = self.index.posns.nbytes
         term_dict_bytes = self.term_dict.nbytes
         num_terms = len(self.term_dict)
         top_10_terms_size = []
 
         for i in range(N):
-            term_len = len(self.posns.encoded_term_posns[i])
+            term_len = len(self.index.posns.encoded_term_posns[i])
             term = self.term_dict.get_term(i)
             term_bytes = term_len * 8
             top_10_terms_size.append((term, term_bytes))
@@ -608,46 +460,13 @@ class SearchArray(ExtensionArray):
                   slop: int = 0,
                   min_posn: Optional[int] = None,
                   max_posn: Optional[int] = None) -> np.ndarray:
-        token = self._check_token_arg(token)
-        if isinstance(token, list):
-            tfs = self._phrase_freq(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
-            return tfs
-
-        try:
-            term_id = self.term_dict.get_term_id(token)
-            slice_of_rows = self.term_mat.rows
-            if self.term_mat.subset:
-                matches = np.zeros(len(self), dtype=np.float32)
-                doc_ids, termfreqs = self.posns.termfreqs(term_id,
-                                                          doc_ids=slice_of_rows,
-                                                          min_posn=min_posn,
-                                                          max_posn=max_posn)
-                mask = np.isin(self.term_mat.rows, doc_ids)
-                matches[mask] = termfreqs
-                return matches
-            else:
-                doc_ids, termfreqs = self.posns.termfreqs(term_id,
-                                                          doc_ids=None,
-                                                          min_posn=min_posn,
-                                                          max_posn=max_posn)
-
-                # This copy to a dense numpy array is the
-                # bottleneck for termfreqs
-                return as_dense(doc_ids, termfreqs, len(self))
-        except TermMissingError:
-            return np.zeros(len(self), dtype=np.float32)
+        return self.index.termfreqs(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
 
     def docfreq(self, token: str) -> int:
-        if not isinstance(token, str):
-            raise TypeError("Expected a string")
-        # Count number of rows where the term appears
-        try:
-            return self.posns.docfreq(self.term_dict.get_term_id(token))
-        except TermMissingError:
-            return 0
+        return self.index.docfreq(token)
 
     def doclengths(self) -> np.ndarray:
-        return self.doc_lens
+        return self.index.doclengths()
 
     def score(self, token: Union[str, List[str]],
               similarity: Similarity = default_bm25,
@@ -663,46 +482,19 @@ class SearchArray(ExtensionArray):
         min_posn : int - minimum position of the term in the document, in multiples of 18
         max_posn : int - maximum position of the term in the document, in multiples of 18
         """
-        # Get term freqs per token
-        token = self._check_token_arg(token)
-
-        # For expensive toknes, we compute doc freq first, so we
-        # cache them in the DF cache, to let TF cache know it should be cached
-        tokens_l = [token] if isinstance(token, str) else token
-        all_dfs = np.asarray([self.docfreq(token) for token in tokens_l])
-
-        tfs = self.termfreqs(token, min_posn=min_posn, max_posn=max_posn,
-                             slop=slop)
-        token = self._check_token_arg(token)
-        doc_lens = self.doclengths()
-
-        scores = similarity(tfs, all_dfs, doc_lens, self.avg_doc_length, self.corpus_size)
-        return scores
+        return self.index.score(token, similarity=similarity, slop=slop,
+                                min_posn=min_posn, max_posn=max_posn)
 
     def positions(self, token: str, key=None) -> List[np.ndarray]:
         """Return a list of lists of positions of the given term."""
-        term_id = self.term_dict.get_term_id(token)
-        key = self.term_mat.rows[key] if key is not None else self.term_mat.rows
-        posns = self.posns.positions(term_id, doc_ids=key)
-        return posns
+        return self.index.positions(token, key=key)
 
     def _phrase_freq(self, tokens: List[str],
                      slop=0,
                      min_posn: Optional[int] = None,
                      max_posn: Optional[int] = None) -> np.ndarray:
-        if slop > 0:
-            logger.warning("!! Slop is experimental and may be slow, crash, or inaccurate etc")
-        try:
-            # Decide how/if we need to filter doc ids
-            term_ids = [self.term_dict.get_term_id(token) for token in tokens]
-            phrase_freqs = self.posns.phrase_freqs(term_ids,
-                                                   slop=slop,
-                                                   min_posn=min_posn,
-                                                   max_posn=max_posn)
-            if self.term_mat.subset:
-                return phrase_freqs[self.term_mat.rows]
-            return phrase_freqs
-        except TermMissingError:
-            if self.term_mat.subset:
-                return np.zeros(len(self), dtype=np.float32)
-            return self.posns.empty_buffer()
+        return self.index.phrase_freqs(tokens, slop=slop, min_posn=min_posn, max_posn=max_posn)
+
+    @property
+    def tokenizer(self):
+        return self.index.tokenizer

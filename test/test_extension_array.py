@@ -20,7 +20,9 @@ def data():
 @pytest.fixture
 def data_missing():
     """Return a fixture of your data with missing values here."""
-    return SearchArray.index(["", "foo bar baz"])
+    missing = SearchArray.index(["", "foo bar baz"])
+    df = pd.DataFrame({"A": missing})
+    return missing
 
 
 @pytest.fixture
