@@ -126,6 +126,7 @@ class Terms:
         same_postings = isinstance(other, Terms) and self.postings == other.postings
         if same_postings and self.doc_len == other.doc_len:
             return True
+        return False
 
     def __lt__(self, other):
         # return isinstance(other, Terms) and hash(self) < hash(other)
@@ -245,6 +246,7 @@ class SearchArray(ExtensionArray):
             self.term_dict, self.avg_doc_length, \
             self.doc_lens = build_index_from_terms_list(postings, Terms)
         self.corpus_size = len(self.doc_lens)
+        self._readonly = False
 
     @classmethod
     def index(cls, array: Iterable,
@@ -350,6 +352,7 @@ class SearchArray(ExtensionArray):
 
             arr = SearchArray([], tokenizer=self.tokenizer)
             arr.term_mat = sliced_tfs
+            arr._readonly = self._readonly
             arr.doc_lens = self.doc_lens[key]
             arr.posns = sliced_posns
             arr.term_dict = self.term_dict
@@ -359,6 +362,8 @@ class SearchArray(ExtensionArray):
 
     def __setitem__(self, key, value):
         """Set an item in the array."""
+        if self._readonly:
+            raise ValueError("Cannot modify read-only array")
         key = pd.api.indexers.check_array_indexer(self, key)
         if isinstance(value, pd.Series):
             value = value.values
