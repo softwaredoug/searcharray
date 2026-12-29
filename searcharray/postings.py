@@ -124,6 +124,9 @@ class SearchArray(ExtensionArray):
 
     def __init__(self, index: SearchIndex):
         # Check dtype, raise TypeError
+        if not isinstance(index, SearchIndex):
+            import pdb; pdb.set_trace()
+            raise TypeError(f"Expected a SearchIndex, got {type(index)}")
         self.search_index = index
 
     @classmethod
@@ -179,7 +182,7 @@ class SearchArray(ExtensionArray):
         # Other objects
         elif isinstance(scalars, np.ndarray) and scalars.dtype != object:
             return scalars
-        index = SearchIndex.index(scalars)
+        index = SearchIndex(scalars)
         return cls(index)
 
     def memory_usage(self, deep=False):
@@ -249,15 +252,15 @@ class SearchArray(ExtensionArray):
                 term_mat = np.asarray([value])
                 doc_lens = np.asarray([0])
             elif isinstance(value, Terms):
-                term_mat = np.asarray([value.tf_to_dense(self.term_dict)])
+                term_mat = np.asarray([value.tf_to_dense(self.search_index.term_dict)])
                 doc_lens = np.asarray([value.doc_len], dtype=np.float32)
                 is_encoded = value.encoded
-                posns = [value.raw_positions(self.term_dict)]
+                posns = [value.raw_positions(self.search_index.term_dict)]
             elif isinstance(value, np.ndarray):
-                term_mat = np.asarray([x.tf_to_dense(self.term_dict) for x in value])
+                term_mat = np.asarray([x.tf_to_dense(self.search_index.term_dict) for x in value])
                 doc_lens = np.asarray([np.float32(x.doc_len) for x in value], dtype=np.float32)
                 is_encoded = value[0].encoded if len(value) > 0 else False
-                posns = [x.raw_positions(self.term_dict) for x in value]
+                posns = [x.raw_positions(self.search_index.term_dict) for x in value]
             np.nan_to_num(term_mat, copy=False, nan=0)
             self.search_index.term_mat[key] = term_mat
             self.search_index.doc_lens[key] = doc_lens
@@ -282,9 +285,9 @@ class SearchArray(ExtensionArray):
             scan_value = np.asarray([value])
         for row in scan_value:
             for term in row.terms():
-                self.term_dict.add_term(term[0])
+                self.search_index.term_dict.add_term(term[0])
 
-        self.search_index.term_mat.resize((self.search_index.term_mat.shape[0], len(self.term_dict)))
+        self.search_index.term_mat.resize((self.search_index.term_mat.shape[0], len(self.search_index.term_dict)))
         # Ensure posns_lookup has at least max self.posns
         self[key] = value
 
@@ -324,8 +327,8 @@ class SearchArray(ExtensionArray):
             else:
                 # Compatible term dicts, and same term freqs
                 # (not looking at positions, maybe we should?)
-                if self.term_dict.compatible(other.term_dict):
-                    return (self.search_index.term_mat == other.index.term_mat) & (self.search_index.doc_lens == other.index.doc_lens)
+                if self.search_index.term_dict.compatible(other.search_index.term_dict):
+                    return (self.search_index.term_mat == other.search_index.term_mat) & (self.search_index.doc_lens == other.search_index.doc_lens)
                 else:
                     return np.zeros(len(self), dtype=bool)
             # return np.array(self[:]) == np.array(other[:])
@@ -387,7 +390,8 @@ class SearchArray(ExtensionArray):
             # on the subsequent assignment lines
             # However, this case tends to be the exception for
             # most dataframe operations
-            taken = SearchArray([fill_value] * len(result_indices))
+            index = SearchIndex([fill_value] * len(result_indices), tokenizer=self.tokenizer)
+            taken = SearchArray(index)
             taken[~to_fill_mask] = self[result_indices[~to_fill_mask]].copy()
 
             return taken
@@ -401,11 +405,13 @@ class SearchArray(ExtensionArray):
     @classmethod
     def _concat_same_type(cls, to_concat):
         concatenated_data = np.concatenate([ea[:] for ea in to_concat])
-        return SearchArray(concatenated_data, tokenizer=to_concat[0].tokenizer)
+        index = SearchIndex(concatenated_data, tokenizer=to_concat[0].tokenizer)
+        return cls(index)
 
     @classmethod
     def _from_factorized(cls, values, original):
-        return cls(values)
+        index = SearchIndex(values, tokenizer=original.tokenizer)
+        return cls(index)
 
     def _values_for_factorize(self):
         """Return an array and missing value suitable for factorization (ie grouping)."""
@@ -426,13 +432,13 @@ class SearchArray(ExtensionArray):
         """Return a string with memory usage information."""
         term_mat_bytes = self.search_index.term_mat.nbytes
         posns_bytes = self.search_index.posns.nbytes
-        term_dict_bytes = self.term_dict.nbytes
-        num_terms = len(self.term_dict)
+        term_dict_bytes = self.search_index.term_dict.nbytes
+        num_terms = len(self.search_index.term_dict)
         top_10_terms_size = []
 
         for i in range(N):
             term_len = len(self.search_index.posns.encoded_term_posns[i])
-            term = self.term_dict.get_term(i)
+            term = self.search_index.term_dict.get_term(i)
             term_bytes = term_len * 8
             top_10_terms_size.append((term, term_bytes))
 
