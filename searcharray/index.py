@@ -9,7 +9,6 @@ import pandas as pd
 import numpy as np
 import json
 import logging
-from searcharray.roaringish.roaringish_ops import as_dense
 from searcharray.similarity import Similarity, default_bm25
 
 
@@ -22,6 +21,7 @@ def ws_tokenizer(string):
     if not isinstance(string, str):
         raise ValueError("Expected a string")
     return string.split()
+
 
 
 class Terms:
@@ -251,6 +251,8 @@ class SearchIndex:
                                                           min_posn=min_posn,
                                                           max_posn=max_posn)
                 mask = np.isin(self.term_mat.rows, doc_ids)
+                import pdb; pdb.set_trace()
+
                 matches[mask] = termfreqs
                 return matches
             else:
