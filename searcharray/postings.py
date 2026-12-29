@@ -125,9 +125,9 @@ class SearchArray(ExtensionArray):
     def __init__(self, index: SearchIndex):
         # Check dtype, raise TypeError
         if not isinstance(index, SearchIndex):
-            import pdb; pdb.set_trace()
             raise TypeError(f"Expected a SearchIndex, got {type(index)}")
         self.search_index = index
+        self._readonly = False
 
     @classmethod
     def index(cls, array: Iterable,
@@ -222,10 +222,14 @@ class SearchArray(ExtensionArray):
             index.term_dict = self.search_index.term_dict
             index.avg_doc_length = self.search_index.avg_doc_length
             index.corpus_size = self.search_index.corpus_size
-            return SearchArray(index)
+            arr = SearchArray(index)
+            arr._readonly = self._readonly
+            return arr
 
     def __setitem__(self, key, value):
         """Set an item in the array."""
+        if self._readonly:
+            raise ValueError("Cannot modify read-only array")
         key = pd.api.indexers.check_array_indexer(self, key)
         if isinstance(value, pd.Series):
             value = value.values
@@ -303,7 +307,7 @@ class SearchArray(ExtensionArray):
         return pd.Series(counts)
 
     def __len__(self):
-        len_rval = len(self.search_index.term_mat.rows)
+        len_rval = len(self.search_index)
         return len_rval
 
     def __ne__(self, other):
@@ -335,7 +339,8 @@ class SearchArray(ExtensionArray):
 
         # When other is a scalar value
         elif isinstance(other, Terms):
-            other = SearchArray([other], tokenizer=self.tokenizer)
+            index = SearchIndex([other], tokenizer=self.tokenizer)
+            other = SearchArray(index)
             warnings.warn("Comparing a scalar value to a SearchArray. This is slow.")
             return np.array(self[:]) == np.array(other[:])
 
@@ -418,16 +423,6 @@ class SearchArray(ExtensionArray):
         arr = np.asarray(self[:], dtype=object)
         return arr, Terms({})
 
-    def _check_token_arg(self, token):
-        if isinstance(token, str):
-            return token
-        elif isinstance(token, list) and len(token) == 1:
-            return token[0]
-        elif isinstance(token, list):
-            return token
-        else:
-            raise TypeError("Expected a string or list of strings for phrases")
-
     def memory_report(self, N=1000):
         """Return a string with memory usage information."""
         term_mat_bytes = self.search_index.term_mat.nbytes
@@ -507,3 +502,11 @@ class SearchArray(ExtensionArray):
     @property
     def tokenizer(self):
         return self.search_index.tokenizer
+
+    @property
+    def avg_doc_length(self):
+        return self.search_index.avg_doc_length
+
+    @property
+    def corpus_size(self):
+        return self.search_index.corpus_size

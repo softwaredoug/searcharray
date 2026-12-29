@@ -96,6 +96,7 @@ class Terms:
         same_postings = isinstance(other, Terms) and self.postings == other.postings
         if same_postings and self.doc_len == other.doc_len:
             return True
+        return False
 
     def __lt__(self, other):
         # return isinstance(other, Terms) and hash(self) < hash(other)
@@ -202,6 +203,20 @@ class SearchIndex:
         postings.doc_lens = doc_lens
         postings.corpus_size = len(doc_lens)
         return postings
+
+    def _check_token_arg(self, token):
+        if isinstance(token, str):
+            return token
+        elif isinstance(token, list) and len(token) == 1:
+            return token[0]
+        elif isinstance(token, list):
+            return token
+        else:
+            raise TypeError("Expected a string or list of strings for phrases")
+
+    def __len__(self):
+        len_rval = len(self.term_mat.rows)
+        return len_rval
 
     def copy(self):
         postings_arr = SearchIndex([], tokenizer=self.tokenizer)
