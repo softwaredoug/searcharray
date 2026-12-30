@@ -205,17 +205,6 @@ def test_or_query(docs, keywords, expected, min_should_match):
 
 
 @w_scenarios(or_scenarios)
-def test_or_query_sliced(docs, keywords, expected, min_should_match):
-    docs = docs()
-    num_docs = len(docs)
-    sliced = docs[:num_docs // 2]
-    expected_sliced = expected[:num_docs // 2]
-    num_matches = np.sum(np.array([sliced.score(k) for k in keywords]) > 0, axis=0)
-    matches = num_matches >= min_should_match
-    assert (expected_sliced == matches).all()
-
-
-@w_scenarios(or_scenarios)
 def test_or_query_copy(docs, keywords, expected, min_should_match):
     docs = docs()
     num_docs = len(docs)

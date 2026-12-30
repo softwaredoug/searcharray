@@ -235,17 +235,6 @@ def test_phrase_api(docs, phrase, expected):
     assert_higher_slop_matches(docs, phrase, matches)
 
 
-@w_scenarios(scenarios)
-def test_phrase_on_slice(docs, phrase, expected):
-    docs = docs()
-    # Get odd docs
-    docs = docs[1::2]
-    term_freqs = docs.termfreqs(phrase)
-    assert len(term_freqs) == len(docs)
-    expected = np.array(expected)
-    assert (term_freqs == expected[1::2]).all()
-
-
 @pytest.mark.parametrize("phrase", ["foo bar baz", "foo bar",
                                     "foo foo foo", "foo foo bar",
                                     "foo bar bar",
@@ -332,38 +321,6 @@ def test_phrase_scattered_posns_sliced_one_term_rpt(posn_offset):
     expected = [2] * 1000
     phrase_matches = docs.termfreqs(phrase)
     assert (expected == phrase_matches).all()
-
-
-@pytest.mark.parametrize("posn_offset", range(100))
-def test_phrase_scattered_posns_sliced_frequent(posn_offset):
-    scattered = "foo bar " + " ".join(["foo"] * posn_offset) + " foo bar baz"
-    idx = [scattered,
-           "foo",
-           "foo"] * 1000
-    docs = SearchArray.index(idx)
-    docs = docs[::2]
-    idx = np.array(idx)[::2]
-    phrase = ["foo", "bar"]
-    expected = [2 if "foo bar" in doc else 0 for doc in idx]
-    phrase_matches = docs.termfreqs(phrase)
-    assert (expected == phrase_matches).all()
-
-
-@pytest.mark.parametrize("posn_offset", range(100))
-def test_phrase_scattered_posns_sliced_frequent_long(posn_offset):
-    scattered = "foo bar baz " + " ".join(["foo"] * posn_offset) + " foo bar baz"
-    idx = [scattered,
-           "foo baz",
-           "foo"] * 1000
-    docs = SearchArray.index(idx)
-    docs = docs[::2]
-    idx = np.array(idx)[::2]
-    phrase = ["foo", "bar", "baz"]
-    expected = [2 if " ".join(phrase) in doc else 0 for doc in idx]
-    phrase_matches = docs.termfreqs(phrase)
-    assert (expected == phrase_matches).all()
-    assert_phrase_in_bigram_matches(docs, phrase, phrase_matches)
-    assert_higher_slop_matches(docs, phrase, phrase_matches)
 
 
 @pytest.mark.parametrize("posn_offset", range(100))

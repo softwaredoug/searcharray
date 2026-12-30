@@ -14,6 +14,7 @@ import numpy as np
 from searcharray.phrase.middle_out import PosnBitArray
 from searcharray.similarity import Similarity, default_bm25
 from searcharray.term_dict import TermMissingError
+from searcharray.roaringish.roaringish_ops import as_dense
 
 from searcharray.index import SearchIndex, Terms
 
@@ -464,7 +465,8 @@ class SearchArray(ExtensionArray):
                   slop: int = 0,
                   min_posn: Optional[int] = None,
                   max_posn: Optional[int] = None) -> np.ndarray:
-        return self.search_index.termfreqs(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
+        sparse_tfs = self.search_index.termfreqs(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
+        return as_dense(sparse_tfs.doc_ids, sparse_tfs.values, len(self))
 
     def docfreq(self, token: str) -> int:
         return self.search_index.docfreq(token)
@@ -486,8 +488,10 @@ class SearchArray(ExtensionArray):
         min_posn : int - minimum position of the term in the document, in multiples of 18
         max_posn : int - maximum position of the term in the document, in multiples of 18
         """
-        return self.search_index.score(token, similarity=similarity, slop=slop,
-                                       min_posn=min_posn, max_posn=max_posn)
+        sparse_scores = self.search_index.score(token, similarity=similarity, slop=slop,
+                                                min_posn=min_posn, max_posn=max_posn)
+
+        return as_dense(sparse_scores.doc_ids, sparse_scores.values, len(self))
 
     def positions(self, token: str, key=None) -> List[np.ndarray]:
         """Return a list of lists of positions of the given term."""

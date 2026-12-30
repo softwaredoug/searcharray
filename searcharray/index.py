@@ -1,5 +1,5 @@
 """Pandas-agnostic search index for full-text search."""
-from typing import Iterable, Optional, Union, List
+from typing import Iterable, Optional, Union, List, Tuple
 from searcharray.indexing import build_index_from_tokenizer, build_index_from_terms_list
 
 # TODO: replace
@@ -10,6 +10,7 @@ import numpy as np
 import json
 import logging
 from searcharray.similarity import Similarity, default_bm25
+from searcharray.sparse import SparseArray
 
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,6 @@ def ws_tokenizer(string):
     if not isinstance(string, str):
         raise ValueError("Expected a string")
     return string.split()
-
 
 
 class Terms:
@@ -235,37 +235,23 @@ class SearchIndex:
     def termfreqs(self, token: Union[List[str], str],
                   slop: int = 0,
                   min_posn: Optional[int] = None,
-                  max_posn: Optional[int] = None) -> np.ndarray:
+                  max_posn: Optional[int] = None) -> SparseArray:
         token = self._check_token_arg(token)
         if isinstance(token, list):
-            tfs = self._phrase_freq(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
-            return tfs
+            doc_ids, termfreqs = self._phrase_freq(token, slop=slop, min_posn=min_posn, max_posn=max_posn)
+            return SparseArray(doc_ids, termfreqs, len(self))
 
         try:
             term_id = self.term_dict.get_term_id(token)
-            slice_of_rows = self.term_mat.rows
-            if self.term_mat.subset:
-                matches = np.zeros(len(self), dtype=np.float32)
-                doc_ids, termfreqs = self.posns.termfreqs(term_id,
-                                                          doc_ids=slice_of_rows,
-                                                          min_posn=min_posn,
-                                                          max_posn=max_posn)
-                mask = np.isin(self.term_mat.rows, doc_ids)
-                import pdb; pdb.set_trace()
-
-                matches[mask] = termfreqs
-                return matches
-            else:
-                doc_ids, termfreqs = self.posns.termfreqs(term_id,
-                                                          doc_ids=None,
-                                                          min_posn=min_posn,
-                                                          max_posn=max_posn)
-
-                # This copy to a dense numpy array is the
-                # bottleneck for termfreqs
-                return as_dense(doc_ids, termfreqs, len(self))
+            doc_ids, termfreqs = self.posns.termfreqs(term_id,
+                                                      doc_ids=None,
+                                                      min_posn=min_posn,
+                                                      max_posn=max_posn)
+            return SparseArray(doc_ids, termfreqs, len(self))
         except TermMissingError:
-            return np.zeros(len(self), dtype=np.float32)
+            return SparseArray(np.array([], dtype=np.uint64),
+                               np.array([], dtype=np.float32),
+                               len(self))
 
     def docfreq(self, token: str) -> int:
         if not isinstance(token, str):
@@ -305,9 +291,14 @@ class SearchIndex:
                              slop=slop)
         token = self._check_token_arg(token)
         doc_lens = self.doclengths()
+        doc_lens = doc_lens[tfs.doc_ids]
 
-        scores = similarity(tfs, all_dfs, doc_lens, self.avg_doc_length, self.corpus_size)
-        return scores
+        scores = similarity(tfs.values,
+                            all_dfs,
+                            doc_lens,
+                            self.avg_doc_length,
+                            self.corpus_size)
+        return SparseArray(tfs.doc_ids, scores, len(self))
 
     def positions(self, token: str, key=None) -> List[np.ndarray]:
         """Return a list of lists of positions of the given term."""
@@ -319,20 +310,16 @@ class SearchIndex:
     def _phrase_freq(self, tokens: List[str],
                      slop=0,
                      min_posn: Optional[int] = None,
-                     max_posn: Optional[int] = None) -> np.ndarray:
+                     max_posn: Optional[int] = None) -> Tuple[np.ndarray, np.ndarray]:
         if slop > 0:
             logger.warning("!! Slop is experimental and may be slow, crash, or inaccurate etc")
         try:
             # Decide how/if we need to filter doc ids
             term_ids = [self.term_dict.get_term_id(token) for token in tokens]
-            phrase_freqs = self.posns.phrase_freqs(term_ids,
-                                                   slop=slop,
-                                                   min_posn=min_posn,
-                                                   max_posn=max_posn)
-            if self.term_mat.subset:
-                return phrase_freqs[self.term_mat.rows]
-            return phrase_freqs
+            doc_ids, phrase_freqs = self.posns.phrase_freqs(term_ids,
+                                                            slop=slop,
+                                                            min_posn=min_posn,
+                                                            max_posn=max_posn)
+            return doc_ids, phrase_freqs
         except TermMissingError:
-            if self.term_mat.subset:
-                return np.zeros(len(self), dtype=np.float32)
-            return self.posns.empty_buffer()
+            return np.empty((0,), dtype=np.uint64), np.empty((0,), dtype=np.float32)
